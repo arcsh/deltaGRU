@@ -1,0 +1,60 @@
+{
+  "gates": [
+    {
+      "name": "theta0_match_nn_gru",
+      "pass": true,
+      "max_out_err": 2.16066837310791e-06,
+      "max_h_err": 1.564621925354004e-06,
+      "stats": {
+        "steps": 1000,
+        "nz_dx": 16000,
+        "nz_dh": 31968,
+        "macs": 2302464,
+        "weight_bytes": 9209856,
+        "dense_macs": 2304000,
+        "dense_weight_bytes": 9216000,
+        "gamma": 0.0006666666666667043,
+        "mac_ratio": 0.9993333333333333
+      }
+    },
+    {
+      "name": "theta0_ops_equal_dense",
+      "pass": true,
+      "counted_macs": 31968,
+      "analytic_macs": 32400,
+      "dense_macs": 32400,
+      "ratio": 0.9866666666666667
+    },
+    {
+      "name": "constant_input_dx_zero",
+      "pass": true,
+      "first_nz_dx": 6,
+      "later_nz_dx_sum": 0,
+      "later_nz_dx": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "large_theta_ops_near_zero",
+      "pass": true,
+      "mac_ratio": 0.0,
+      "finite": true,
+      "stats": {
+        "steps": 100,
+        "nz_dx": 0,
+        "nz_dh": 0,
+        "macs": 0,
+        "weight_bytes": 0,
+        "dense_macs": 64800,
+        "dense_weight_bytes": 259200,
+        "gamma": 1.0,
+        "mac_ratio": 0.0
+      }
+    }
+  ],
+  "all_pass": true
+}
