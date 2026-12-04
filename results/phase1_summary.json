@@ -1,0 +1,20 @@
+{
+  "audio_h64": {
+    "phase": 1,
+    "name": "audio_dense_h64",
+    "test_acc": 0.801416819012797,
+    "val_acc": 0.7975653742110009,
+    "epochs": 5,
+    "elapsed_s": 27.921852827072144,
+    "ckpt": "/Users/arcsh/delta/checkpoints/audio_dense_h64.pt"
+  },
+  "audio_h128": {
+    "phase": 1,
+    "name": "audio_dense_h128",
+    "test_acc": 0.8768281535648994,
+    "val_acc": 0.8780432822362488,
+    "epochs": 5,
+    "elapsed_s": 43.26233911514282,
+    "ckpt": "/Users/arcsh/delta/checkpoints/audio_dense_h128.pt"
+  }
+}

@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+data/raw/
+data/processed/
+cache/
+checkpoints/*.pt
+*.tmp
+requirements.txt.tmp
+.pytest_cache/
+*.egg-info/

@@ -1,0 +1,9 @@
+{
+  "phase": 1,
+  "name": "audio_dense_h64",
+  "test_acc": 0.801416819012797,
+  "val_acc": 0.7975653742110009,
+  "epochs": 5,
+  "elapsed_s": 27.921852827072144,
+  "ckpt": "/Users/arcsh/delta/checkpoints/audio_dense_h64.pt"
+}

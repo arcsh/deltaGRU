@@ -1,0 +1,9 @@
+{
+  "phase": 1,
+  "name": "imu_dense_h64",
+  "test_acc": 0.8373230373230374,
+  "val_acc": 0.8786259541984733,
+  "epochs": 6,
+  "elapsed_s": 10.633738279342651,
+  "ckpt": "/Users/arcsh/delta/checkpoints/imu_dense_h64.pt"
+}
