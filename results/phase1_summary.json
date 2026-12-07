@@ -1,5 +1,23 @@
 {
-  "audio_h64": {
+  "imu_dense_h64": {
+    "phase": 1,
+    "name": "imu_dense_h64",
+    "test_acc": 0.8373230373230374,
+    "val_acc": 0.8786259541984733,
+    "epochs": 6,
+    "elapsed_s": 10.633738279342651,
+    "ckpt": "/Users/arcsh/delta/checkpoints/imu_dense_h64.pt"
+  },
+  "imu_dense_h128": {
+    "phase": 1,
+    "name": "imu_dense_h128",
+    "test_acc": 0.8602316602316602,
+    "val_acc": 0.8916030534351145,
+    "epochs": 6,
+    "elapsed_s": 16.541855812072754,
+    "ckpt": "/Users/arcsh/delta/checkpoints/imu_dense_h128.pt"
+  },
+  "audio_dense_h64": {
     "phase": 1,
     "name": "audio_dense_h64",
     "test_acc": 0.801416819012797,
@@ -8,7 +26,7 @@
     "elapsed_s": 27.921852827072144,
     "ckpt": "/Users/arcsh/delta/checkpoints/audio_dense_h64.pt"
   },
-  "audio_h128": {
+  "audio_dense_h128": {
     "phase": 1,
     "name": "audio_dense_h128",
     "test_acc": 0.8768281535648994,
