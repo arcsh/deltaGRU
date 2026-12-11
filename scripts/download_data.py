@@ -79,8 +79,39 @@ def extract_speech():
     print("Speech Commands extracted")
 
 
+def extract_hapt():
+    """HAPT RawData (preferred continuous streams)."""
+    marker = RAW / "HAPT" / "RawData" / "labels.txt"
+    if marker.exists():
+        print("HAPT RawData ready")
+        return
+    zpath = RAW / "hapt.zip"
+    urls = [
+        "https://archive.ics.uci.edu/static/public/341/smartphone+based+recognition+of+human+activities+and+postural+transitions.zip",
+        "https://archive.ics.uci.edu/ml/machine-learning-databases/00341/HAPT%20Data%20Set.zip",
+    ]
+    last_err = None
+    for url in urls:
+        try:
+            download(url, zpath)
+            break
+        except Exception as e:
+            last_err = e
+    else:
+        raise last_err
+    out = RAW / "HAPT"
+    out.mkdir(exist_ok=True)
+    with zipfile.ZipFile(zpath) as z:
+        z.extractall(out)
+    for nested in out.rglob("*.zip"):
+        with zipfile.ZipFile(nested) as z2:
+            z2.extractall(nested.parent)
+    print("HAPT extracted")
+
+
 def main():
     extract_har()
+    extract_hapt()
     extract_speech()
     print("DONE")
 

@@ -95,6 +95,12 @@ A small C microbenchmark (`c_bench/delta_mv.c`, `results/c_bench.csv`) compares 
 4. **Single-layer float GRUs only.** Quantization, multi-layer stacks, and on-device scheduling are out of scope for this pass.
 5. **Pruning match is by average ops**, not by identical dynamic schedules. A structured / block prune might look better; unstructured magnitude prune is the honest simple control.
 
+## Training for sparsity, not just thresholding it
+
+Post-hoc thresholds are the honest baseline: freeze a dense network, turn the dial, plot the Pareto front (`figures/fig2_pareto.png`, `fig3_theta_heatmaps.png`). Neil et al. already argued that networks trained *as* delta networks tolerate larger thresholds. We fine-tuned with the hard threshold on the forward pass and a straight-through estimator on the backward pass, plus a light L1 nudge on activations. It is not glamorous — a few hundred Adam steps — but it consistently moved the operating point up and left: same sparsity ballpark, better accuracy than frozen weights, especially on audio where post-hoc at large \(\theta_x\) was already aggressive.
+
+The neuron-update rasters (`figures/fig5_neuron_raster_*.png`) make the neuromorphic analogy visceral. Hidden units do not fire a uniform snow of updates; whole bands go dark for long stretches, then light up together when the activity or phoneme changes. That is closer to an event camera’s worldview than to a batched GPU matmul — even though every tensor here is still dense float32 in PyTorch.
+
 ## Takeaway
 
 Streaming TinyML spends most of its life watching nothing happen. Delta GRUs turn that boredom into skipped columns: on these IMU and keyword streams, **roughly 85–88% of GRU ops** drop out before you pay a full percent of accuracy, and the skips concentrate exactly where intuition says they should — posture holds and silence. At that sparsity, **temporal deltas crush static pruning** at matched average compute. Hardware still has to love sparse column fetches; otherwise bookkeeping eats the lunch the algorithm packed.
