@@ -4,9 +4,9 @@
 
 Open a phone’s accelerometer while you sit at a desk. Watch a microphone during the quiet between words. The waveforms look almost flat. Yet a typical recurrent keyword spotter or activity classifier still multiplies every weight by every activation, every frame, as if the world had reinvented itself ten times a second.
 
-That mismatch is the hook for this project. Natural sensor streams are **temporally redundant**. If a TinyML model only recomputed when something actually changed, most of the matrix–vector work — and more importantly, most of the weight fetches — could vanish. That idea is not new: Neil, Lee, Delbruck, and Liu’s 2017 *Delta Networks* paper, and later DeltaRNN / EdgeDRNN accelerators from Gao and colleagues, turned it into a concrete RNN rewrite. Here we re-implement the trick for GRUs, measure how many operations disappear on streaming IMU and speech, and ask the uncomfortable control question: is “skip when quiet” better than simply **pruning the weights** down to the same average op count?
+That mismatch is the hook for this project. Natural sensor streams are **temporally redundant**. If a TinyML model only recomputed when something actually changed, most of the matrix–vector work — and more importantly, most of the weight fetches — could vanish. That idea is not new: Neil, Lee, Delbruck, and Liu’s 2017 *Delta Networks* paper, and later DeltaRNN / EdgeDRNN accelerators from Gao and colleagues, turned it into a concrete RNN rewrite. Here we re-implement the trick for GRUs, measure how many operations disappear on streaming IMU and speech, compare against static pruning at matched average ops, and measure **actual CPU latency** on an Apple Silicon Mac — without pretending that Python reference code is an MCU energy model.
 
-All numbers below come from `results/` in this repo. Energy is discussed only as op/byte estimates or a small C microbenchmark — not as joules on a taped-out chip.
+All numbers below come from `results/` in this repo. Analytic MACs, C microbenchmarks, and end-to-end PyTorch latency are kept strictly separate. No joules are claimed.
 
 ## Why streaming sensors waste work
 
@@ -35,7 +35,7 @@ and update \(\hat{x}\) only where you actually propagated. Then rewrite the matv
 M_t = M_{t-1} + W\,\Delta_t.
 \]
 
-Only columns of \(W\) that meet a nonzero \(\Delta\) are fetched and multiplied. Thresholds \(\theta_x\) and \(\theta_h\) trade approximation for sparsity. At \(\theta=0\) the algebra is exact (up to floating point): you still skip exact zeros, but random dense sequences look like a full GRU.
+Only columns of \(W\) that meet a nonzero \(\Delta\) need fetching — *if* your kernel skips them. Thresholds \(\theta_x\) and \(\theta_h\) trade approximation for sparsity. At \(\theta=0\) the algebra is exact (up to floating point): you still skip exact zeros, but random dense sequences look like a full GRU.
 
 ## The GRU subtlety
 
@@ -45,7 +45,7 @@ GRU candidate gates are not a plain affine transform. PyTorch’s form is
 n_t = \tanh\!\big(W_{in}x_t + b_{in} + r_t \odot (W_{hn}h_{t-1} + b_{hn})\big).
 \]
 
-You cannot fold \(W_{hn}h\) into a single pre-activation memory and then multiply by the reset gate later without care. Following EdgeDRNN, we keep **separate** memories \(M_{xc}\) and \(M_{hc}\), accumulate \(\Delta x\) into the first and \(\Delta h\) into the second, then apply \(r_t \odot M_{hc}\) at the current timestep. Reset and update gates use ordinary joint memories. With \(\theta_x=\theta_h=0\), our module matches `nn.GRU` to about \(2\times10^{-6}\) over a 1000-step random sequence (`results/phase0_sanity.json`).
+You cannot fold \(W_{hn}h\) into a single pre-activation memory and then multiply by the reset gate later without care. Following EdgeDRNN, we keep **separate** memories \(M_{xc}\) and \(M_{hc}\), accumulate \(\Delta x\) into the first and \(\Delta h\) into the second, then apply \(r_t \odot M_{hc}\) at the current timestep. With \(\theta_x=\theta_h=0\), our module matches `nn.GRU` to about \(2\times10^{-6}\) over a 1000-step random sequence (`results/phase0_sanity.json`).
 
 ## How much gets skipped — and when
 
@@ -54,55 +54,67 @@ We trained small dense GRU classifiers (hidden 64 / 128) on:
 - **IMU:** HAPT raw 50 Hz streams, subject-split activity classification on sliding windows.
 - **Audio:** Speech Commands v2, 12-way clip classification on causal log-mel frames; plus synthetic multi-clip streams for frame-level sparsity.
 
-Dense test accuracies (H=64): IMU **0.837**, audio clips **0.801** (`results/phase1_summary.json`).
+Dense test accuracies (H=64, seed 42): IMU **0.837**, audio clips **0.801**. Across three seeds: IMU 0.836±0.017, audio 0.817±0.013.
 
-Then we froze those weights inside a DeltaGRU and swept \(\theta_x\times\theta_h\) on an \(8\times8\) log grid (`results/phase2_posthoc.json`). The headline trade-off:
+Then we froze those weights inside a DeltaGRU and swept \(\theta_x\times\theta_h\) on an \(8\times8\) log grid — on the **full** test set, not a 30-batch shortcut. (The shortcut was wrong: it picked an IMU operating point that quietly failed the ≤1% rule once you scored every window.)
 
-- **IMU:** about **85%** of dense GRU MACs skipped (\(\Gamma\approx0.85\)) with ≤1% accuracy drop on the Phase-2 eval set (ops ratio ≈0.15).
-- **Audio:** about **88%** skipped (\(\Gamma\approx0.88\)) under the same ≤1% rule (ops ratio ≈0.12).
+Baseline for “≤1% drop”: θ=0 on the **same** examples (which matches the dense checkpoint). Best temporal sparsity under that rule:
 
-Those averages hide the story the headline plots tell (`figures/fig1a_headline_imu.png`, `fig1b_headline_audio.png`). Ops spike when the person walks or someone speaks; they collapse toward zero when the signal rests. Broken down by label at the IMU operating point (`results/phase3_summary.json`):
+- **IMU:** \(\Gamma\approx0.73\) ops skipped (keep ≈0.27) at \(\theta_x\approx0.32\), \(\theta_h\approx0.032\), accuracy 0.828 (0.95% below θ=0).
+- **Audio:** \(\Gamma\approx0.88\) skipped (keep ≈0.12) at \(\theta_x=1\), \(\theta_h=0.1\), accuracy 0.799 (0.23% drop).
 
-- Sitting / standing / lying: \(\Gamma \approx 0.96\)–\(0.97\)
-- Walking variants: \(\Gamma \approx 0.76\)–\(0.81\)
+Those averages hide the story the headline plots tell (`figures/fig1a_headline_imu.png`, `fig1b_headline_audio.png`). Ops spike when the person walks or someone speaks; they collapse toward zero when the signal rests. Broken down by label at the IMU operating point:
+
+- Sitting / standing / lying: \(\Gamma \approx 0.96\)–\(0.98\)
+- Walking variants: \(\Gamma \approx 0.59\)–\(0.69\)
 
 On a synthetic audio stream: silence \(\Gamma\approx0.996\); speech and background noise both near \(0.89\). Most of the time, nothing is happening — and the counter agrees.
 
-Fine-tuning **with** the delta operator in the loop (straight-through gradients on the threshold mask, a few hundred Adam steps) usually helps. At the aggressive “best ≤1% post-hoc” thresholds, delta-aware fine-tune reached IMU test accuracy **0.846** and audio **0.827**, slightly above the corresponding post-hoc numbers, while keeping \(\Gamma\) in the mid-0.8s.
+Fine-tuning **with** the delta operator in the loop (straight-through gradients on the threshold mask, a few hundred Adam steps) helps. At the best≤1% thresholds, delta-aware fine-tune reached IMU **0.847** and audio **0.827** (seed 42), keeping \(\Gamma\) in the same ballpark. Three-seed means: IMU 0.837±0.011, audio 0.830±0.002.
 
-## Does it beat pruning?
+## Temporal sparsity is not static sparsity
 
-Temporal sparsity is not the only way to cut MACs. Static magnitude pruning removes weight entries forever. We pruned each dense GRU to the **same average keep-fraction** as the delta model’s measured `mac_ratio`, then fine-tuned for the same step budget.
+This is the conceptual punchline. **Static** magnitude pruning deletes weight entries forever. Every frame — quiet or busy — multiplies with the same thinned matrix. **Temporal** delta sparsity keeps the full weight matrix but skips columns when activations barely moved. Capacity shows up exactly when the signal needs it.
 
-At the aggressive matched point (~12–16% weights kept):
+We pruned each dense GRU to the **same average keep-fraction** as the delta model’s measured `mac_ratio`, then fine-tuned for the same step budget.
 
-- IMU prune accuracy **0.38** vs delta-FT **0.85**
-- Audio prune accuracy **0.49** vs delta-FT **0.83**
+At the aggressive matched points:
 
-Same average compute budget; wildly different accuracy. Static sparsity pays the sparsity tax on *every* frame, including the frames that actually need capacity. Delta sparsity is **signal-dependent**: quiet frames go nearly free; active frames still update many units. At a milder ~50% keep operating point the two methods are much closer — pruning is not useless — but for the “skip most work” regime that TinyML actually wants, temporal deltas win this control.
+- IMU: prune keep 0.27 → accuracy **0.767** vs delta-FT **0.847**
+- Audio: prune keep 0.12 → accuracy **0.490** vs delta-FT **0.827**
 
-## What real hardware gains depend on
+Same average compute budget; very different accuracy — especially on audio, where silence is free under deltas but pruning still taxes every mel frame. Near ~50% keep on IMU, prune and delta-FT land almost on top of each other (~0.85). Pruning is not useless; it is the wrong tool for the “skip most work while sensors nap” regime.
 
-Skipping a multiply only helps if you also skip the **load**. Our Python counters charge `3H` MACs and `3H` float32 weight-bytes per nonzero Δ column (three GRU gates). That is an estimate of arithmetic and weight traffic, not board-level energy.
+## What the Mac actually does (latency honesty)
 
-A small C microbenchmark (`c_bench/delta_mv.c`, `results/c_bench.csv`) compares a dense matvec against an indexed column update for \(H=N=64\). Speedup crosses 1× near **~50%** zeros in \(\Delta\); at 90% sparsity we saw about **6×** wall-clock on this CPU. Below that crossover, bookkeeping (indexing, branches) can erase the win — we measured a slowdown at 25% sparsity. Accelerators like EdgeDRNN exist precisely to make the sparse schedule cheap; software on a fat CPU is a lower bound on how awkward the bookkeeping can be.
+Skipping a multiply only helps if you also skip the **load** — and if your software path can skip it. Our Python counters charge `3H` MACs per nonzero Δ column. That is an estimate of arithmetic opportunity, not board-level energy, and **not** what PyTorch executes: the reference DeltaGRU still runs dense `Δ @ Wᵀ` inside a Python timestep loop.
+
+Measured end-to-end batch-1 CPU latency on this Mac (`results/latency_cpu.json`):
+
+- IMU H=64: dense `nn.GRU` ≈ **0.64 ms** median; DeltaGRU at the best≤1% θ ≈ **5.0 ms** (p95 ≈5.1)
+- Audio H=64: dense ≈ **0.49 ms**; DeltaGRU ≈ **3.9 ms**
+
+Even at θ=0, DeltaGRU is already ~4–5× slower than fused `nn.GRU` — pure implementation overhead. Analytic Γ does not buy wall-clock here. A tiny C microbenchmark that *does* index nonzero columns (`c_bench/delta_mv.c`) crosses 1× near ~50% sparsity and reaches ~6× at 90% zeros — proof that column skipping can win in a kernel, not proof that our Python classifier is fast, and still not joules on an MCU.
+
+Accelerators like EdgeDRNN exist precisely to make the sparse schedule cheap. Software on a fat CPU with dense BLAS is a lower bound on how awkward the bookkeeping can be.
 
 ## Caveats (read these)
 
-1. **Ops ≠ joules.** Byte counts assume float32 column fetches and ignore SRAM banking, instruction overhead, and the dense classifier head.
-2. **Eval protocol differs slightly across phases.** The θ grid used capped batches for speed; trained comparisons use full test loaders. Treat Phase-2 Pareto as a map, Phase-3 as the numbered peaks.
-3. **Audio streams are synthetic concatenations** of clips, silence, and `_background_noise_` segments — useful for speech-vs-silence Γ, not a substitute for always-on far-field audio.
-4. **Single-layer float GRUs only.** Quantization, multi-layer stacks, and on-device scheduling are out of scope for this pass.
-5. **Pruning match is by average ops**, not by identical dynamic schedules. A structured / block prune might look better; unstructured magnitude prune is the honest simple control.
+1. **Ops ≠ joules ≠ milliseconds.** Three different rulers; we refuse to collapse them.
+2. **Audio streams are synthetic concatenations** of clips, silence, and `_background_noise_` — useful for speech-vs-silence Γ, not a substitute for always-on far-field audio.
+3. **HAPT** stands in for UCI HAR v1 (no RawData in that zip). Subjects do not leak across train/test.
+4. **Single-layer float GRUs only.** Quantization, multi-layer stacks, and on-device scheduling are out of scope.
+5. **Pruning match is by average ops**, not by identical dynamic schedules.
+6. Early Phase-2 runs used a batch cap; final claims use full-test evaluation only.
 
 ## Training for sparsity, not just thresholding it
 
-Post-hoc thresholds are the honest baseline: freeze a dense network, turn the dial, plot the Pareto front (`figures/fig2_pareto.png`, `fig3_theta_heatmaps.png`). Neil et al. already argued that networks trained *as* delta networks tolerate larger thresholds. We fine-tuned with the hard threshold on the forward pass and a straight-through estimator on the backward pass, plus a light L1 nudge on activations. It is not glamorous — a few hundred Adam steps — but it consistently moved the operating point up and left: same sparsity ballpark, better accuracy than frozen weights, especially on audio where post-hoc at large \(\theta_x\) was already aggressive.
+Post-hoc thresholds are the honest baseline: freeze a dense network, turn the dial, plot the Pareto front (`figures/fig2a_pareto_imu.png`, `fig2b_pareto_audio.png`, `fig3a_theta_accuracy.png`, `fig3b_theta_sparsity.png`). Neil et al. already argued that networks trained *as* delta networks tolerate larger thresholds. We fine-tuned with the hard threshold on the forward pass and a straight-through estimator on the backward pass, plus a light L1 nudge on activations. A few hundred Adam steps moved the operating point up: same sparsity ballpark, better accuracy than frozen weights.
 
 The neuron-update rasters (`figures/fig5_neuron_raster_*.png`) make the neuromorphic analogy visceral. Hidden units do not fire a uniform snow of updates; whole bands go dark for long stretches, then light up together when the activity or phoneme changes. That is closer to an event camera’s worldview than to a batched GPU matmul — even though every tensor here is still dense float32 in PyTorch.
 
 ## Takeaway
 
-Streaming TinyML spends most of its life watching nothing happen. Delta GRUs turn that boredom into skipped columns: on these IMU and keyword streams, **roughly 85–88% of GRU ops** drop out before you pay a full percent of accuracy, and the skips concentrate exactly where intuition says they should — posture holds and silence. At that sparsity, **temporal deltas crush static pruning** at matched average compute. Hardware still has to love sparse column fetches; otherwise bookkeeping eats the lunch the algorithm packed.
+Streaming TinyML spends most of its life watching nothing happen. Delta GRUs turn that boredom into skipped columns *on paper*: on these IMU and keyword streams, roughly **73%** (IMU) to **88%** (audio) of GRU ops drop out before you pay a full percent of accuracy versus θ=0, and the skips concentrate exactly where intuition says they should — posture holds and silence. At that sparsity, **temporal deltas beat static pruning** at matched average compute. Real wall-clock wins still need sparse kernels or accelerators; our Mac latency numbers show the reference path paying for honesty, not harvesting the MAC gift.
 
-The boring moments in the signal are not a bug in the data. They are the budget.
+The boring moments in the signal are not a bug in the data. They are the budget — if the hardware agrees to cash the check.

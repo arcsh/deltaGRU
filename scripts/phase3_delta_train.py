@@ -262,35 +262,39 @@ def signal_dependence_audio(dense, theta_x, theta_h, device, hidden=64):
     return out, stream
 
 
-def pick_operating_points(phase2_path):
-    rows = json.loads(Path(phase2_path).read_text())
+def load_operating_points():
+    """Prefer phase2-written picks (full-test ≤1%); recompute only if missing."""
+    op_path = ROOT / "results" / "phase3_operating_points.json"
+    if op_path.exists():
+        return json.loads(op_path.read_text())
+    rows = json.loads((ROOT / "results" / "phase2_posthoc.json").read_text())
+    # inline minimal picker (same rule as phase2)
     picks = {}
     for task in ("imu", "audio"):
         sub = [r for r in rows if r["task"] == task]
         dense0 = next(r for r in sub if r["theta_x"] == 0 and r["theta_h"] == 0)
         base = dense0["acc"]
-        # points with <1% and <2% drop, maximize gamma
-        good = [r for r in sub if r["acc"] >= base - 0.01]
-        if not good:
-            good = [r for r in sub if r["acc"] >= base - 0.02]
+        good = [r for r in sub if r["acc"] >= base - 0.01] or [
+            r for r in sub if r["acc"] >= base - 0.02
+        ]
         best = max(good, key=lambda r: r["gamma"])
-        # also mid and aggressive
         mid = sorted(sub, key=lambda r: abs(r["gamma"] - 0.5))[0]
-        picks[task] = {"best_1pct": best, "mid": mid, "dense": dense0}
+        picks[task] = {"best_1pct": best, "mid": mid, "dense_theta0": dense0}
+    save_json(op_path, picks)
     return picks
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hidden", type=int, default=64)
-    ap.add_argument("--steps", type=int, default=400)
+    ap.add_argument("--steps", type=int, default=300)
     ap.add_argument("--device", default="cpu")
     args = ap.parse_args()
     seed_all(42)
     device = torch.device(args.device)
     H = args.hidden
 
-    picks = pick_operating_points(ROOT / "results" / "phase2_posthoc.json")
+    picks = load_operating_points()
     save_json(ROOT / "results" / "phase3_operating_points.json", picks)
 
     # loaders
