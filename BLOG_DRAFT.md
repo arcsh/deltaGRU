@@ -94,9 +94,14 @@ Measured end-to-end batch-1 CPU latency on this Mac (`results/latency_cpu.json`)
 - IMU H=64: dense `nn.GRU` ≈ **0.64 ms** median; DeltaGRU at the best≤1% θ ≈ **5.0 ms** (p95 ≈5.1)
 - Audio H=64: dense ≈ **0.49 ms**; DeltaGRU ≈ **3.9 ms**
 
-Even at θ=0, DeltaGRU is already ~4–5× slower than fused `nn.GRU` — pure implementation overhead. Analytic Γ does not buy wall-clock here. A tiny C microbenchmark that *does* index nonzero columns (`c_bench/delta_mv.c`) crosses 1× near ~50% sparsity and reaches ~6× at 90% zeros — proof that column skipping can win in a kernel, not proof that our Python classifier is fast, and still not joules on an MCU.
+Even at θ=0, the **Python** DeltaGRU is already ~4–5× slower than fused `nn.GRU` — pure implementation overhead (timestep loop, thresholding, dense matmul on masked Δ). Analytic Γ does not buy wall-clock on that path.
 
-Accelerators like EdgeDRNN exist precisely to make the sparse schedule cheap. Software on a fat CPU with dense BLAS is a lower bound on how awkward the bookkeeping can be.
+**v0.2 fixes the runtime.** A fused C kernel (`native/`) builds compact active-index lists and multiplies **only those columns**. On this Mac, at the research best≤1% θ:
+
+- IMU H=64: native sparse ≈ **0.069 ms** vs `nn.GRU` ≈ **0.63 ms** (**~9×**), vs Python Δ ≈ **5.1 ms**
+- Audio H=64: native sparse ≈ **0.057 ms** vs `nn.GRU` ≈ **0.49 ms** (**~8.6×**)
+
+At H=128, sparse still wins at those operating points (~4–5× vs `nn.GRU`), but near θ=0 a dense native path is faster — crossover around Γ ≳ **0.4–0.55**. Adaptive mode picks the cheaper schedule. Still not joules; still not an MCU. But the central software question — *can deltaGRU beat a conventional GRU on this Mac?* — is now **yes, in the sparsity regimes the research already selected**.
 
 ## Caveats (read these)
 
@@ -115,6 +120,8 @@ The neuron-update rasters (`figures/fig5_neuron_raster_*.png`) make the neuromor
 
 ## Takeaway
 
-Streaming TinyML spends most of its life watching nothing happen. Delta GRUs turn that boredom into skipped columns *on paper*: on these IMU and keyword streams, roughly **73%** (IMU) to **88%** (audio) of GRU ops drop out before you pay a full percent of accuracy versus θ=0, and the skips concentrate exactly where intuition says they should — posture holds and silence. At that sparsity, **temporal deltas beat static pruning** at matched average compute. Real wall-clock wins still need sparse kernels or accelerators; our Mac latency numbers show the reference path paying for honesty, not harvesting the MAC gift.
+Streaming TinyML spends most of its life watching nothing happen. Delta GRUs turn that boredom into skipped columns: on these IMU and keyword streams, roughly **73%** (IMU) to **88%** (audio) of GRU ops drop out before you pay a full percent of accuracy versus θ=0, and the skips concentrate where intuition says — posture holds and silence. At that sparsity, **temporal deltas beat static pruning** at matched average compute.
 
-The boring moments in the signal are not a bug in the data. They are the budget — if the hardware agrees to cash the check.
+The Python reference paid for honesty and lost the race (~8× slower than fused `nn.GRU`). The native sparse kernel cashes the check: **~9× / ~8.6×** end-to-end vs `nn.GRU` at those same operating points on this Mac, with a measured dense/sparse crossover that explains when *not* to bother.
+
+The boring moments in the signal are not a bug in the data. They are the budget — and with the right kernel, the CPU agrees to cash the check.

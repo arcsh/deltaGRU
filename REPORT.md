@@ -116,7 +116,36 @@ Source: `results/latency_cpu.json`. Batch-size-1 streaming sequences, warmup 25,
 | IMU | 0.64 ms | 5.02 ms (5.15) | ~0.85 on that window |
 | Audio | 0.49 ms | 3.89 ms (3.98) | ~0.89 on that clip |
 
-**Interpretation:** this PyTorch DeltaGRU still runs dense `Δ @ W.T` matmuls inside a Python timestep loop. Analytic MAC savings do **not** translate to wall-clock speedups here. θ=0 DeltaGRU is already ~4–5× slower than fused `nn.GRU` (bookkeeping / loop overhead).
+**Interpretation:** the reference PyTorch DeltaGRU still runs dense `Δ @ W.T` matmuls inside a Python timestep loop. Analytic MAC savings do **not** translate to wall-clock speedups on that path. θ=0 DeltaGRU is already ~4–5× slower than fused `nn.GRU` (bookkeeping / loop overhead). Profile: `forward_step` + `_threshold_delta` + per-step `chunk` dominate.
+
+### Native optimized runtime (v0.2)
+
+Source: `results/latency_native.json` / `latency_native.csv`. Fused C kernel (`native/delta_gru.c`) with contiguous column-sparse updates, Accelerate dense gemv fallback, and `MODE_AUTO`. Correctness: `tests/test_native_delta.py` (θ=0 ≡ `nn.GRU`; multi-θ ≡ Python reference).
+
+**IMU / audio @ research best≤1% θ (median ms, batch=1, 1 thread):**
+
+| Task | H | Γ | nn.GRU | Python Δ | native dense Δ | **native sparse Δ** | sparse vs nn | sparse vs nat.dense |
+|------|---|---|--------|----------|----------------|---------------------|--------------|---------------------|
+| IMU | 64 | 0.85 | 0.63 | 5.10 | 0.21 | **0.069** | **9.1×** | 3.0× |
+| Audio | 64 | 0.89 | 0.49 | 3.97 | 0.18 | **0.057** | **8.6×** | 3.1× |
+| IMU | 128 | 0.83 | 0.74 | 5.31 | 0.36 | **0.172** | **4.3×** | 2.1× |
+| Audio | 128 | 0.91 | 0.57 | 4.10 | 0.35 | **0.121** | **4.7×** | 2.9× |
+
+**Why Python was slow:** interpreter timestep loop, per-step weight `chunk`, threshold tensor ops, and dense BLAS on masked deltas (work not skipped).
+
+**How native fixes it:** one C call per sequence; compact active-index lists; multiply **only active columns** (column-major packs); reuse gate memories; adaptive dense/sparse.
+
+**Crossover (when does sparse beat dense?):**
+
+| Setting | Sparse beats native dense Δ when… |
+|---------|-----------------------------------|
+| H=64 (IMU/audio, real + synth) | Across tested points — even near θ=0 on these streams |
+| H=128 IMU (synthetic keep sweep) | Γ ≳ **~0.42** (mac_ratio ≲ ~0.58); real mid Γ≈0.55 wins; θ=0 loses |
+| H=128 audio | Similar: sparse loses near-dense; wins for Γ ≳ **~0.27–0.63** depending on sweep |
+
+vs fused `nn.GRU`, native sparse is faster on all reported research operating points for H=64/128 on this Mac (framework overhead on small models helps the native path). Fair efficiency claim vs **strongest dense** uses native dense Δ / native dense GRU.
+
+RSS high-water for these batch-1 runs is comparable across nn / Python / native (~few MB above baseline); no large memory regression observed.
 
 ### C microbenchmark (also separate)
 
@@ -136,19 +165,22 @@ Source: `results/latency_cpu.json`. Batch-size-1 streaming sequences, warmup 25,
 | `fig4b_sparsity_audio.png` | Γ by silence / noise / speech |
 | `fig5_neuron_raster_*.png` | Hidden-unit update rasters |
 | `fig6_c_speedup.png` | C speedup vs sparsity |
-| `fig7a_latency_imu.png` | IMU end-to-end CPU latency by operating point |
-| `fig7b_latency_audio.png` | Audio end-to-end CPU latency by operating point |
+| `fig7a_latency_imu.png` | Python DeltaGRU CPU latency (reference; slower) |
+| `fig7b_latency_audio.png` | Python DeltaGRU CPU latency (reference; slower) |
+| `fig8_native_latency_h64.png` | Native vs Python vs nn.GRU latency |
+| `fig9_crossover.png` | Sparsity crossover sweeps |
+| `fig10_speedup_best1pct.png` | Speedup at best≤1% θ |
 
 ## Limitations
 
 1. Op/byte counts are **analytic column-skip estimates**, not SoC energy. No joules claimed.
-2. PyTorch DeltaGRU does **not** implement sparse column kernels; CPU latency is a reference-cost measurement, not a hardware upper bound.
-3. C bench is a single matvec kernel, not a full GRU or MCU deploy.
-4. Audio “streams” are synthetic concatenations, not always-on far-field audio.
-5. HAPT substituted for UCI HAR v1 (no RawData in that zip).
-6. Single-layer float GRU only; no int8 / multi-layer path.
+2. Python DeltaGRU does **not** skip columns in BLAS; preserved as research reference.
+3. Native path: inference, batch=1, float32, single layer, macOS dylib.
+4. At large H and low Γ, dense Accelerate can beat sparse — use adaptive mode.
+5. Audio “streams” for Γ-by-class are synthetic concatenations.
+6. HAPT substituted for UCI HAR v1 (no RawData in that zip).
 7. Static prune matches **average** ops, not the same dynamic schedule.
-8. Headline tables use seed 42; multiseed CI are wide for n=3.
+8. Headline accuracy tables use seed 42; multiseed CI are wide for n=3.
 
 ## Repro
 
