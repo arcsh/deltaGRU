@@ -14,9 +14,12 @@ sys.path.insert(0, str(ROOT))
 
 from src.delta_gru import DeltaGRU
 from src.native_delta import (
+    GATE_APPROX,
+    GATE_EXACT,
     MODE_AUTO,
     MODE_DENSE,
     MODE_SPARSE,
+    DeltaGRUNativeSession,
     NativeDeltaGRU,
     ensure_lib,
     native_delta_forward,
@@ -193,6 +196,44 @@ def test_imu_audio_shapes():
         assert err < 5e-5, (I, H, err)
 
 
+def test_session_matches_oneshot():
+    torch.manual_seed(7)
+    I, H, T = 6, 32, 40
+    x = torch.randn(1, T, I).numpy()
+    ref = DeltaGRU(I, H, theta_x=0.2, theta_h=0.05)
+    W_ih = ref.cell.weight_ih.detach().numpy()
+    W_hh = ref.cell.weight_hh.detach().numpy()
+    b_ih = ref.cell.bias_ih.detach().numpy()
+    b_hh = ref.cell.bias_hh.detach().numpy()
+    out1, h1, _ = native_delta_forward(x, W_ih, W_hh, b_ih, b_hh, 0.2, 0.05, mode=MODE_SPARSE)
+    with DeltaGRUNativeSession(W_ih, W_hh, b_ih, b_hh, 0.2, 0.05, MODE_SPARSE) as sess:
+        out2, h2, _ = sess.run(x, reset=True)
+    assert _max_abs(out1, out2) < 1e-6
+    assert _max_abs(h1, h2) < 1e-6
+
+
+def test_approx_differs_and_exact_stable():
+    """APPROX is labeled different math; EXACT must still match Python ref."""
+    torch.manual_seed(8)
+    I, H, T = 6, 32, 48
+    x = torch.randn(1, T, I)
+    ref = DeltaGRU(I, H, theta_x=0.1, theta_h=0.05)
+    with torch.no_grad():
+        y_ref, _, _ = ref(x)
+    W_ih = ref.cell.weight_ih.detach().numpy()
+    W_hh = ref.cell.weight_hh.detach().numpy()
+    b_ih = ref.cell.bias_ih.detach().numpy()
+    b_hh = ref.cell.bias_hh.detach().numpy()
+    out_e, _, _ = native_delta_forward(
+        x.numpy(), W_ih, W_hh, b_ih, b_hh, 0.1, 0.05, mode=MODE_SPARSE, gate=GATE_EXACT
+    )
+    out_a, _, _ = native_delta_forward(
+        x.numpy(), W_ih, W_hh, b_ih, b_hh, 0.1, 0.05, mode=MODE_SPARSE, gate=GATE_APPROX
+    )
+    assert _max_abs(out_e, y_ref.numpy()) < 3e-5
+    assert _max_abs(out_e, out_a) > 1e-3  # approx must actually differ
+
+
 def main():
     tests = [
         test_build,
@@ -203,6 +244,8 @@ def main():
         test_edge_all_active_and_none,
         test_modes_agree,
         test_imu_audio_shapes,
+        test_session_matches_oneshot,
+        test_approx_differs_and_exact_stable,
     ]
     failed = 0
     for fn in tests:

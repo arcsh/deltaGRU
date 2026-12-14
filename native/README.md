@@ -3,11 +3,20 @@
 Fused float32 DeltaGRU for macOS Apple Silicon (batch=1).
 
 ```bash
-make            # clang -O3 -framework Accelerate
+make            # clang -O3 -mcpu=native -framework Accelerate
 ```
 
-Python entry: `src/native_delta.py` (`NativeDeltaGRU`, `native_delta_forward`).
+Python: `src/native_delta.py`
 
-Modes: `DENSE` (Accelerate gemv on Δ), `SPARSE` (indexed column updates on column-major packs), `AUTO` (per-step keep-fraction threshold).
+| API | Use |
+|-----|-----|
+| `DeltaGRUNativeSession` / `delta_gru_create`+`run` | **Preferred** — pack once, reuse workspace |
+| `native_delta_forward` / `delta_gru_forward` | One-shot (repacks); fine for tests |
+| `GATE_EXACT` (default) | Logistic + tanh (vForce); matches research math |
+| `GATE_APPROX` | Soft-sigmoid + Padé tanh — **different math**, accuracy-breaking |
+
+Modes: `DENSE`, `SPARSE`, `AUTO` (per-step keep-fraction threshold).
 
 Correctness: `python tests/test_native_delta.py`.
+
+Profiling notes: `../PROFILE.md`.

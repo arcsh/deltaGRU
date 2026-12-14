@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.0 — profile-driven native speedups (2026-12-16)
+
+- Profile: at research Γ, **gate nonlinearities dominate** (~70%+); matvec secondary.
+- Exact-math wins: Accelerate `vvexpf`/`vvtanhf`, persistent `DeltaGRUHandle` / `DeltaGRUNativeSession`, compact `(idx,val)` sparse axpy, hat pointer-swap, `-mcpu=native`.
+- Bench: `scripts/bench_v03.py`; baseline freeze `results/latency_v020_baseline.*`; report `PROFILE.md`.
+- **Measured (Apple Silicon, batch=1, session EXACT, best≤1% θ):** IMU H=64 **~16.5×** vs `nn.GRU`, **~1.80×** vs v0.2.0 sparse; audio H=64 **~14.8×** / **~1.71×**.
+- Rejected: fused 3-gate sparse (slower), bitset (no win), soft-sigmoid+Padé approx (task accuracy collapse; kept as opt-in `GATE_APPROX` only).
+- Correctness tests expanded (session ≡ one-shot; EXACT ≡ Python; APPROX diverges).
+
 ## v0.2.0 — native sparse runtime (2026-12-16)
 
 - Add `native/delta_gru.c`: fused DeltaGRU with real column-sparse matvec + adaptive dense/sparse.

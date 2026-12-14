@@ -1,6 +1,7 @@
 # Apple Silicon native DeltaGRU
 CC ?= clang
-CFLAGS ?= -O3 -fPIC -Wall -Wextra -std=c11 -Wno-deprecated-declarations
+CFLAGS ?= -O3 -fPIC -Wall -Wextra -std=c11 -Wno-deprecated-declarations \
+	-mcpu=native -ffp-contract=fast
 LDFLAGS ?= -framework Accelerate
 
 LIB = libdeltagru.dylib
