@@ -118,34 +118,28 @@ Source: `results/latency_cpu.json`. Batch-size-1 streaming sequences, warmup 25,
 
 **Interpretation:** the reference PyTorch DeltaGRU still runs dense `Δ @ W.T` matmuls inside a Python timestep loop. Analytic MAC savings do **not** translate to wall-clock speedups on that path. θ=0 DeltaGRU is already ~4–5× slower than fused `nn.GRU` (bookkeeping / loop overhead). Profile: `forward_step` + `_threshold_delta` + per-step `chunk` dominate.
 
-### Native optimized runtime (v0.2)
+### Native optimized runtime
 
-Source: `results/latency_native.json` / `latency_native.csv`. Fused C kernel (`native/delta_gru.c`) with contiguous column-sparse updates, Accelerate dense gemv fallback, and `MODE_AUTO`. Correctness: `tests/test_native_delta.py` (θ=0 ≡ `nn.GRU`; multi-θ ≡ Python reference).
+**v0.2.0 baseline** (frozen): `results/latency_v020_baseline.*`, git tag `v0.2.0`. Column-sparse C + Accelerate dense; one-shot pack per call; scalar `expf`/`tanhf` gates.
 
-**IMU / audio @ research best≤1% θ (median ms, batch=1, 1 thread):**
+**v0.3.0** (current): `results/latency_v03.*` / `latency_native.*`. Same DeltaGRU math (EXACT gates). Profile-driven: at high Γ, **gates dominate (~70%+)** — not matvec. Wins: Accelerate `vvexpf`/`vvtanhf`, persistent packed handle (`DeltaGRUNativeSession`), compact `(idx,val)` sparse axpy, hat pointer-swap, `-mcpu=native`. Full write-up: `PROFILE.md`.
 
-| Task | H | Γ | nn.GRU | Python Δ | native dense Δ | **native sparse Δ** | sparse vs nn | sparse vs nat.dense |
-|------|---|---|--------|----------|----------------|---------------------|--------------|---------------------|
-| IMU | 64 | 0.85 | 0.63 | 5.10 | 0.21 | **0.069** | **9.1×** | 3.0× |
-| Audio | 64 | 0.89 | 0.49 | 3.97 | 0.18 | **0.057** | **8.6×** | 3.1× |
-| IMU | 128 | 0.83 | 0.74 | 5.31 | 0.36 | **0.172** | **4.3×** | 2.1× |
-| Audio | 128 | 0.91 | 0.57 | 4.10 | 0.35 | **0.121** | **4.7×** | 2.9× |
+Correctness: `tests/test_native_delta.py` (θ=0 ≡ `nn.GRU`; multi-θ ≡ Python reference; session ≡ one-shot).
 
-**Why Python was slow:** interpreter timestep loop, per-step weight `chunk`, threshold tensor ops, and dense BLAS on masked deltas (work not skipped).
+**IMU / audio @ research best≤1% θ (median ms, batch=1, 1 thread, session EXACT):**
 
-**How native fixes it:** one C call per sequence; compact active-index lists; multiply **only active columns** (column-major packs); reuse gate memories; adaptive dense/sparse.
+| Task | H | Γ | nn.GRU | Python Δ | v0.2 sparse | **v0.3 sparse** | vs nn | vs v0.2 |
+|------|---|---|--------|----------|-------------|-----------------|-------|---------|
+| IMU | 64 | 0.85 | 0.63 | 5.15 | 0.069 | **0.038** | **16.5×** | **1.80×** |
+| Audio | 64 | 0.89 | 0.49 | 3.97 | 0.057 | **0.033** | **14.8×** | **1.71×** |
+| IMU | 128 | 0.83 | 0.74 | 5.30 | 0.172 | **0.102** | **7.3×** | **1.69×** |
+| Audio | 128 | 0.91 | 0.57 | 4.09 | 0.121 | **0.065** | **8.8×** | **1.87×** |
 
-**Crossover (when does sparse beat dense?):**
+Throughput (seqs/s) at those points ≈ 26k / 30k / 9.8k / 15k. Analytic ops avoided = Γ above. Task accuracy EXACT = research numbers (IMU 0.828, audio 0.799).
 
-| Setting | Sparse beats native dense Δ when… |
-|---------|-----------------------------------|
-| H=64 (IMU/audio, real + synth) | Across tested points — even near θ=0 on these streams |
-| H=128 IMU (synthetic keep sweep) | Γ ≳ **~0.42** (mac_ratio ≲ ~0.58); real mid Γ≈0.55 wins; θ=0 loses |
-| H=128 audio | Similar: sparse loses near-dense; wins for Γ ≳ **~0.27–0.63** depending on sweep |
+**Rejected (measured):** fused/interleaved 3-gate sparse (slower at high Γ); bitset indexing (no win); soft-sigmoid+Padé (`GATE_APPROX`) — faster but **destroys** task accuracy (IMU −6.2 pp, audio −61 pp). Opt-in only; not the definition.
 
-vs fused `nn.GRU`, native sparse is faster on all reported research operating points for H=64/128 on this Mac (framework overhead on small models helps the native path). Fair efficiency claim vs **strongest dense** uses native dense Δ / native dense GRU.
-
-RSS high-water for these batch-1 runs is comparable across nn / Python / native (~few MB above baseline); no large memory regression observed.
+**Crossover (v0.3 session):** H=64 sparse still wins across tested keep fractions on these streams. H=128: sparse loses near Γ≈0 (use dense/`MODE_AUTO`); wins once Γ is nontrivial (same qualitative story as v0.2).
 
 ### C microbenchmark (also separate)
 
@@ -167,9 +161,11 @@ RSS high-water for these batch-1 runs is comparable across nn / Python / native 
 | `fig6_c_speedup.png` | C speedup vs sparsity |
 | `fig7a_latency_imu.png` | Python DeltaGRU CPU latency (reference; slower) |
 | `fig7b_latency_audio.png` | Python DeltaGRU CPU latency (reference; slower) |
-| `fig8_native_latency_h64.png` | Native vs Python vs nn.GRU latency |
-| `fig9_crossover.png` | Sparsity crossover sweeps |
-| `fig10_speedup_best1pct.png` | Speedup at best≤1% θ |
+| `fig8a_native_latency_imu.png` | Native vs Python vs nn.GRU latency (IMU H=64) |
+| `fig8b_native_latency_audio.png` | Native vs Python vs nn.GRU latency (audio H=64) |
+| `fig9a_crossover_imu.png` | IMU sparsity crossover sweeps |
+| `fig9b_crossover_audio.png` | Audio sparsity crossover sweeps |
+| `fig10_speedup_best1pct.png` | Speedup at best≤1% θ (vs nn / dense / v0.2) |
 
 ## Limitations
 

@@ -136,7 +136,7 @@ Verify numbers: compare REPORT tables to `results/phase1_summary.json`, `phase3_
 
 - `native/libdeltagru.dylib`: fused DeltaGRU, sparse column updates, adaptive dense/sparse.
 - Correctness: `python tests/test_native_delta.py` — all pass (θ=0 vs `nn.GRU`; multi-θ vs Python).
-- Benchmarks: `scripts/bench_native.py` → `results/latency_native.json`; figures `fig8`–`fig10`.
+- Benchmarks: `scripts/bench_native.py` → `results/latency_native.json`; figures `fig8a`–`fig10` (`phase5_native_figures.py`, same style as fig1–7).
 - Headline wall-clock @ best≤1%: IMU H=64 sparse **~9.1×** vs `nn.GRU`; audio H=64 **~8.6×**. H=128 sparse beats native dense for Γ ≳ ~0.4–0.55; loses near θ=0.
 - Python reference and `v0.1.0-research` tag preserved.
 
